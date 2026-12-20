@@ -18,7 +18,7 @@ An NLP pipeline for English medical reports:
 | 3. NER | done |
 | 4. BERT classification | done |
 | 5. Evaluation | done |
-| 6. Streamlit app | — |
+| 6. Streamlit app | done |
 | 7. README / tests | — |
 
 ## Quick start
@@ -318,15 +318,35 @@ Per-label scores are exact match, averaged over seeds. ± is the sample std over
   - Some diseases from the past-history list (e.g. hypercholesterolemia) are tagged as symptoms.
 
 Takeaways for the app:
-- **Negation** must be handled separately (planned rule-based flag, Phase 6). MACCROBAT annotates negated symptoms as entities, so the models learn to tag them.
+- **Negation** must be handled separately (rule-based flag in the app, see below). MACCROBAT annotates negated symptoms as entities, so the models learn to tag them.
 - **Medication and procedure lists** in transcriptions are the weakest point.
 - **Disease vs symptom confusion** remains. The dictionary also learned "hypertension" as a SYMPTOM, which means MACCROBAT annotators sometimes labeled it `Sign_symptom`.
+
+## The app
+
+```bash
+streamlit run app/streamlit_app.py      # then open http://localhost:8501
+```
+
+Paste a report (or pick an example from the MTSamples test split) and click **Analyze**:
+
+- **Entities:** SYMPTOM and TREATMENT highlighted with displaCy, from the spaCy NER with word vectors (`models/ner/spacy_ner_vectors`). Negated entities are shown in grey and listed in a table with the cue that negates them. Entities that are only a negation word (the model sometimes tags *denies* as a SYMPTOM) are dropped.
+- **Specialty:** BERT `head` (`models/bert_specialty/head`) with the probability of all 8 classes. If that folder is missing, the app uses the TF-IDF baseline (`models/baseline/model.joblib`) and says so. For reports over 510 tokens, the app notes that BERT read only the beginning.
+- Models are loaded once (`st.cache_resource`). The logic is in [`src/predict.py`](src/predict.py) and [`src/negation.py`](src/negation.py), tested without Streamlit.
+
+**Negation rule** ([`src/negation.py`](src/negation.py)). An entity is negated if a cue (*no, not, without, denies, denied, never, negative for, free of, absence of, no evidence of, no signs of, ruled out*) appears at most 6 words before it, in the same clause:
+- Clause breaks (`.` `;` `:` *but, however, although, except*) stop the search, so in "no fever but severe headache" only *fever* is negated.
+- Commas do not stop it, and list words (*any, or, and, nor*) are not counted, so "denies any nausea, any vomiting, any fevers or any chills" negates all four. The word count restarts at each comma, so each list item gets its own window: "denies any shortness of breath, any chest pain, any irregular heartbeat or chronic cough" negates all four too. This review-of-systems style is very common in MTSamples.
+- *non* directly before the entity is a cue: "soft and non-tender" negates *tender*.
+- Pseudo-negations (*not limited to, not only, no increase, no change*) are skipped. Without this, "risks include, but are not limited to, infection, bleeding" marked *bleeding* as negated in operative notes.
+- *and*, *or* or a comma followed by a verb (*was, were, is, are, has, had, have, did, does, remains, remained, became, becomes*) starts a new clause. So in "tolerated the procedure without difficulty and was in stable condition" only *difficulty* is negated, and in "noted no leak of fluid, did have some spotting" *spotting* is not negated. "denies nausea and vomiting" still negates both.
+- Limits: no double negation, and cues after the entity ("fever: none") are ignored. *and* without a verb after it does not end the scope ("no fever and severe headache" negates both). Other verbs are not in the list ("no fever and developed a rash" and "no fever, developed a rash" negate *rash*). Since the count restarts at commas, a cue reaches as far as a comma-separated list goes, until a clause break or a comma followed by a listed verb. There is no gold negation data, so the rule is checked by unit tests and by reading example reports, not scored.
 
 ## Plan for the next phases
 
 - **Phase 4 — BERT:** done (results above). Not done: **chunking** (split a report into 512-token windows and average the probabilities) and the *optional* Bio_ClinicalBERT token classifier for NER. Since `head` already beats `head_tail` and the beginning of a report holds most of the specialty information, chunking is unlikely to change much.
 - **Phase 5 — Evaluation:** done for specialty classification (results above): confusion matrices, operative vs non-operative, bootstrap, Gastroenterology bias. Not done: a bootstrap over the 30 MACCROBAT test documents for NER, and a confusion matrix of `head_tail` (it is not kept for the app).
-- **Phase 6 — Streamlit app:** paste a report, see highlighted entities and the predicted specialty. Includes a **rule-based negation flag**: an entity is marked "negated" when it follows a cue such as "no", "denies" or "negative for" in the same clause. The NER models tag "nausea" in "no nausea" because MACCROBAT annotates negated symptoms too.
+- **Phase 6 — Streamlit app:** done (see *The app* above).
 - **Phase 7 — README / tests.**
 
 ## Project structure
@@ -335,7 +355,9 @@ Takeaways for the app:
 configs/     hyperparameters and data settings (yaml)
 data/        raw/ and processed/ data (not committed)
 notebooks/   01_eda.ipynb, colab_train_bert.ipynb
-src/         utils.py, data.py, baseline.py, evaluate.py, ner.py, classify.py, compare.py, colab.py
+src/         utils.py, data.py, baseline.py, evaluate.py, ner.py, classify.py, compare.py, colab.py,
+             negation.py, predict.py (the app's logic, testable without Streamlit)
+app/         streamlit_app.py
 tests/       pytest tests
 outputs/runs/ one folder per experiment: config + metrics
 ```
