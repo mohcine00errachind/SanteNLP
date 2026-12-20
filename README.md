@@ -17,7 +17,7 @@ An NLP pipeline for English medical reports:
 | 2. Baseline | done |
 | 3. NER | done |
 | 4. BERT classification | done |
-| 5. Evaluation | — |
+| 5. Evaluation | done |
 | 6. Streamlit app | — |
 | 7. README / tests | — |
 
@@ -33,6 +33,7 @@ python -m src.ner --config configs/ner.yaml                              # dicti
 python -m src.ner --config configs/ner.yaml --vectors en_core_web_md     # same, with word vectors
 python -m src.classify --smoke                  # BERT: tiny CPU check (full training: Colab, below)
 python -m src.compare --config configs/compare.yaml   # BERT vs baseline (needs the BERT runs and models)
+python -m src.evaluate --config configs/evaluate.yaml # confusion matrices, report types, bootstrap (seconds)
 pytest
 ```
 
@@ -221,6 +222,52 @@ Almost all of BERT's gain is on non-operative reports, where the baseline was we
 
 **Kept for the app:** BERT `head` (`models/bert_specialty/head`).
 
+### Evaluation (Phase 5)
+
+[`src/evaluate.py`](src/evaluate.py) reads the saved test predictions of the Phase 4 comparison (no training) and compares the baseline with BERT `head`. Config: [`configs/evaluate.yaml`](configs/evaluate.yaml). Figures and numbers: [`outputs/runs/2026-12-20_15-54-32_evaluate_specialty/`](outputs/runs/2026-12-20_15-54-32_evaluate_specialty/).
+
+**Confusion matrices.** Below, the 5 seed models of each kind are added together (5 × 193 = 965 predictions), so a cell of 5 is usually one report that every seed gets wrong. The main models' matrices are in `confusion_main.png`.
+
+![Confusion matrices, 5 seeds added](outputs/runs/2026-12-20_15-54-32_evaluate_specialty/confusion_seeds.png)
+
+- **Baseline:** the errors are spread out, but most go to **Cardio** (Gastro → Cardio 14, Urology → Cardio 10). Urology is its weakest class (recall 78/100).
+- **BERT `head`:** almost all errors are in one cell. **Urology → Gastroenterology: 15 of its 32 wrong predictions.** It removes the Cardio pull (Gastro → Cardio drops from 14 to 3, Urology → Cardio from 10 to 0), and Urology recall rises to 85/100.
+- **The Gastroenterology bias is real but narrow.** Reports predicted Gastroenterology: Urology 15/100 (baseline 12), Ob/Gyn 2/105 (baseline 1), Orthopedic 2/165 (baseline 0). It is mostly a Urology ↔ Gastro problem (flank / abdominal pain), not a general one.
+- **Both models make one error identically:** Cardio → Neurology 5 times = test row 68 in every seed (the unresponsive patient with a severe headache, see Phase 4). The label is the questionable part here, not the models.
+
+**Operative vs non-operative.** Report type is found with a simple regex (`is_operative` in `src/data.py`), so a few reports may be misclassed. 5 seeds together:
+
+| Reports | Baseline errors | BERT `head` errors |
+|---|---:|---:|
+| Operative (86 reports, 430 predictions) | 4 (0.9%) | 2 (0.5%) |
+| Non-operative (107 reports, 535 predictions) | 57 (10.7%) | 30 (5.6%) |
+| Wrong non-operative predictions that go to… | Cardio 28, Gastro 12, Neurology 11 | Gastro 17, Neurology 5, Cardio 3 |
+
+- **For both models, non-operative reports are about 10× harder.** An operative note names the procedure in its first lines. A consult or follow-up note has a long general history and exam that looks the same in every specialty.
+- **The "operative → not Neurology" shortcut from the EDA does not show up as a source of errors.** No operative report is predicted Neurology by any model. But the error we feared, a non-operative note pulled toward Neurology just for being non-operative, is rare: 11 of the baseline's 57 non-operative errors and 5 of BERT's 30, and BERT's 5 are all row 68, whose content is really neurological. This does not prove the models ignore report type. It only shows that this shortcut is not what costs points on this test set.
+
+**Uncertainty from the small test set (bootstrap).** The ± over seeds only measures training randomness. To see how much scores depend on *which* 193 reports are in the test set, we draw 2,000 new test sets of the same size by resampling reports with replacement, and score both models on the same draws (paired bootstrap).
+
+| | 95% interval |
+|---|---|
+| Baseline, main model, macro-F1 | 0.921 – 0.978 |
+| BERT `head`, main model, macro-F1 | 0.932 – 0.985 |
+| `head` − baseline, main models | +0.008 (−0.024 to +0.040); `head` better on 68% of draws |
+| `head` − baseline, each seed's pair (same split) | +0.025 to +0.032; interval lower ends −0.009 to −0.001; `head` better on 92–97% of draws |
+| `head` − baseline, main models, non-operative only | +0.020 (−0.033 to +0.071) |
+
+- **The test-set uncertainty is about 10× the seed std.** Each model's interval is about ±0.03 wide, against a seed std of 0.002–0.003. With 193 reports, one report is worth about 0.5 points.
+- **On the main models, the two are not distinguishable** (the interval runs from −0.024 to +0.040).
+- **Per seed, BERT wins on 92–97% of draws.** The interval just touches zero for every seed. This agrees with McNemar (p = 0.11–0.23): a consistent advantage of about 6 reports, but no single comparison is conclusive.
+
+**Error analysis: what the remaining errors are**
+1. **Urology vs Gastroenterology (the largest group, mostly BERT):** Urology reports in an acute setting (flank pain, hematuria, kidney stone) read like abdominal complaints. Rows 52 and 187 are wrong in all 5 baseline seeds and in 9 of the 10 `head` seed models (always predicted Gastroenterology). Truncation is not the cause: row 52 is short (325 tokens), so BERT sees all of it, and the baseline, which reads everything, makes the same error. These reports simply share most of their vocabulary with Gastroenterology.
+2. **General non-operative notes → Cardio (mostly baseline):** long histories and exams with general vocabulary (blood pressure, chest, lungs). BERT mostly fixes these: 28 → 3 wrong Cardio predictions on non-operative reports.
+3. **A probable labeling problem (both):** row 68, labeled Cardio / Pulmonary, describes a neurological emergency. No model can be "right" there without learning the label noise.
+4. **Reports whose start is off-topic (BERT only):** e.g. an Orthopedic report that opens with a long family and social history (row 132, wrong in all 5 `head` seeds). The baseline reads the whole report and is not affected.
+
+**What this means:** BERT `head` is the better model on average and is kept for the app, but on this test set its gain is about 6 reports and cannot be shown to be significant. The app should show the predicted probabilities, not only a label, and its weakest point is Urology reports that start with abdominal or flank pain.
+
 ### Entity extraction (MACCROBAT)
 
 All scores are on the MACCROBAT test split (30 documents, 656 sentences, 431 SYMPTOM and 392 TREATMENT entities). Models train on the 140 training documents, cut into 3,203 sentences.
@@ -278,7 +325,7 @@ Takeaways for the app:
 ## Plan for the next phases
 
 - **Phase 4 — BERT:** done (results above). Not done: **chunking** (split a report into 512-token windows and average the probabilities) and the *optional* Bio_ClinicalBERT token classifier for NER. Since `head` already beats `head_tail` and the beginning of a report holds most of the specialty information, chunking is unlikely to change much.
-- **Phase 5 — Evaluation:** confusion matrices for every model, and an estimate of the uncertainty that comes from the small test set (e.g. a bootstrap over test reports), since the seed std does not include it. Check the Gastroenterology bias of BERT on the confusions between Urology, Ob/Gyn and Gastroenterology. A difference smaller than the seed std is not an improvement.
+- **Phase 5 — Evaluation:** done for specialty classification (results above): confusion matrices, operative vs non-operative, bootstrap, Gastroenterology bias. Not done: a bootstrap over the 30 MACCROBAT test documents for NER, and a confusion matrix of `head_tail` (it is not kept for the app).
 - **Phase 6 — Streamlit app:** paste a report, see highlighted entities and the predicted specialty. Includes a **rule-based negation flag**: an entity is marked "negated" when it follows a cue such as "no", "denies" or "negative for" in the same clause. The NER models tag "nausea" in "no nausea" because MACCROBAT annotates negated symptoms too.
 - **Phase 7 — README / tests.**
 

@@ -1,0 +1,16 @@
+# Phase 5 evaluation: confusion matrices, operative vs non-operative, bootstrap.
+# Run: python -m src.evaluate --config configs/evaluate.yaml
+# Uses only the saved predictions of the Phase 4 comparison (no training).
+name: evaluate_specialty
+
+compare_run: outputs/runs/2026-11-02_00-03-12_compare_bert_baseline
+models: [baseline, head]   # BERT head = the model kept for the app
+seeds: [0, 1, 2, 3, 4]
+
+# Classes next to Gastroenterology in the abdomen (checks BERT's Gastro bias)
+gastro_neighbours: [Urology, Obstetrics / Gynecology]
+
+# Paired bootstrap over test reports
+bootstrap:
+  n: 2000
+  seed: 42
