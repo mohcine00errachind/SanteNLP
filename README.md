@@ -6,27 +6,41 @@ An NLP pipeline for English medical reports:
 2. **Specialty classification**: predicts the medical specialty of a report (fine-tuned Bio_ClinicalBERT, compared with a TF-IDF + logistic regression baseline).
 3. **Streamlit app**: paste a report, see highlighted entities and the predicted specialty.
 
-> Academic project. Uses only public data. **Not for clinical use.**
+> ⚠️ **Not for clinical use.** This is an academic project built on public data. Its predictions are often wrong (see *Limitations*) and must never be used to make medical decisions.
 
-## Status
+## Key results
 
-| Phase | State |
-|---|---|
-| 0. Setup | done |
-| 1. Data / EDA | done |
-| 2. Baseline | done |
-| 3. NER | done |
-| 4. BERT classification | done |
-| 5. Evaluation | done |
-| 6. Streamlit app | done |
-| 7. README / tests | — |
+| Task | Baseline | Best model | Notes |
+|---|---:|---:|---|
+| Specialty, 8 classes (MTSamples test, 193 reports, macro-F1, 5 seeds) | TF-IDF + logistic regression: 0.940 ± 0.003 | Bio_ClinicalBERT `head`: **0.968 ± 0.002** | BERT is better on every seed (about 6 more reports right), but no single comparison is statistically significant (McNemar p = 0.11–0.23; bootstrap intervals touch zero). |
+| Entities, SYMPTOM + TREATMENT (MACCROBAT test, 30 documents, exact-match macro-F1) | Dictionary: 0.580 | spaCy NER + word vectors: **0.602 ± 0.005** | A small gain over a word list. The dictionary is still better on SYMPTOM, and TREATMENT recall is about 0.5. |
 
-## Quick start
+- The specialty task is easy for a bag-of-words model. Nearly all errors are on non-operative notes (consults, follow-ups). BERT's main remaining confusion is Urology → Gastroenterology.
+- Negation is handled by a rule (*no*, *denies*, *without*... in the same clause), checked by unit tests but not scored: there is no gold negation data.
+
+## The app
+
+Highlighted entities (negated ones in grey), then the predicted specialty with the probability of each class:
+
+![Entities in an MTSamples report](docs/app_entities.png)
+
+![Predicted specialty probabilities](docs/app_specialty.png)
+
+## Install and run
+
+Tested on Windows with Python 3.12. Training BERT needs a GPU (Google Colab, below). Everything else runs on a CPU.
 
 ```bash
+git clone https://github.com/mohcine00errachind/SanteNLP.git && cd SanteNLP
 python -m venv .venv
 .venv\Scripts\activate            # Windows (Linux/macOS: source .venv/bin/activate)
 pip install -r requirements.txt
+pytest                            # unit tests (no data or models needed)
+```
+
+Then rebuild the data and the models. Data and models are never committed, so each step must be run once:
+
+```bash
 python -m src.data --config configs/data.yaml   # download + clean + split both datasets
 python -m src.baseline --config configs/baseline.yaml   # add --subset 200 for a quick run
 python -m src.ner --config configs/ner.yaml                              # dictionary + spaCy NER (~10 min, CPU)
@@ -34,8 +48,10 @@ python -m src.ner --config configs/ner.yaml --vectors en_core_web_md     # same,
 python -m src.classify --smoke                  # BERT: tiny CPU check (full training: Colab, below)
 python -m src.compare --config configs/compare.yaml   # BERT vs baseline (needs the BERT runs and models)
 python -m src.evaluate --config configs/evaluate.yaml # confusion matrices, report types, bootstrap (seconds)
-pytest
+streamlit run app/streamlit_app.py              # the app, at http://localhost:8501
 ```
+
+The app needs `models/ner/spacy_ner_vectors` and either `models/bert_specialty/head` (trained on Colab) or `models/baseline/model.joblib` (fallback).
 
 ### Training BERT on Colab
 
@@ -59,8 +75,9 @@ EDA: [`notebooks/01_eda.ipynb`](notebooks/01_eda.ipynb).
 ### MTSamples (specialty classification)
 
 - **Original source:** [mtsamples.com](https://www.mtsamples.com), a collection of sample medical transcription reports.
-- **Copy used:** Hugging Face dataset [`harishnair04/mtsamples`](https://huggingface.co/datasets/harishnair04/mtsamples) (file `mtsamples.csv`, 4,999 rows), pinned to commit `139c3fb2d00cd390766b15ff905f88dd40e0faee`. This file has the same columns as the widely used Kaggle dataset [`tboyle10/medicaltranscriptions`](https://www.kaggle.com/datasets/tboyle10/medicaltranscriptions), which was scraped from mtsamples.com.
-- **License / terms: to verify.** The Hugging Face copy is tagged `apache-2.0` by its uploader, but its dataset card is empty and states no source. The rights belong to mtsamples.com, whose terms could not be checked automatically (the site blocks scripts). The Kaggle license is still to be checked. The data is used here only for non-commercial academic work.
+- **Dataset:** [Medical Transcriptions](https://www.kaggle.com/datasets/tboyle10/medicaltranscriptions) on Kaggle, collected by **Tara Boyle** by scraping mtsamples.com. Thanks to Tara Boyle for making it available.
+- **Copy used:** to download without a Kaggle account, `src/data.py` uses the Hugging Face copy [`harishnair04/mtsamples`](https://huggingface.co/datasets/harishnair04/mtsamples) (file `mtsamples.csv`, 4,999 rows, same columns as the Kaggle file), pinned to commit `139c3fb2d00cd390766b15ff905f88dd40e0faee`.
+- **License:** the Kaggle dataset is listed under **CC0: Public Domain**. The original reports come from mtsamples.com, whose own terms apply to the source website. The data is used here only for non-commercial academic work.
 - Only the `transcription` column is used as model input. The `description` and `keywords` columns often name the specialty directly, so using them would leak the answer.
 
 #### Cleaning
@@ -126,7 +143,7 @@ Conversion: discontinuous entities (1 among the mapped labels) are skipped, and 
 ## Findings from the EDA
 
 - **62.6% of reports are longer than BERT's 512-token limit**, and truncation cuts 40% of all tokens. BERT only sees the beginning of each report; the TF-IDF baseline sees all of it.
-- **Report type may be a shortcut.** 41% of reports are operative notes, but Neurology has none (0%), against 31–63% for every other class. A model could learn "operative note → not Neurology" instead of medical content. The evaluation phase checks scores separately on operative and non-operative reports.
+- **Report type may be a shortcut.** 41% of reports are operative notes, but Neurology has none (0%), against 31–63% for every other class. A model could learn "operative note → not Neurology" instead of medical content. The *Evaluation* section below checks scores separately on operative and non-operative reports.
 - **Domain shift for NER.** The NER model is trained on published case reports (MACCROBAT) and applied to dictated transcriptions (MTSamples), so it will do worse on MTSamples than on its own test set.
 
 ## Results
@@ -162,7 +179,7 @@ All scores are on the same fixed test set (193 reports).
 - **The task is easy for a bag-of-words model.** Specialties have very distinctive vocabulary (colonoscopy, carpal tunnel, fetal). This is not caused by duplicates: no test report is closer than cosine 0.86 to any training report. BERT has little room to improve, and with 193 test reports, one error is worth about 0.5 points.
 - **All 10 errors are non-operative reports.** The error rate is 0% on the 86 operative test reports and 9.3% (10 / 107) on the non-operative ones (consults, follow-ups). These notes contain long general histories and get pulled toward Cardio (5 errors) or Neurology (3 errors), the one class made only of non-operative notes. This is the report-type effect seen in the EDA.
 
-### BERT vs baseline (Phase 4)
+### BERT vs baseline
 
 **Setup.** [Bio_ClinicalBERT](https://huggingface.co/emilyalsentzer/Bio_ClinicalBERT) (pinned revision) with a classification layer, fine-tuned for 4 epochs (learning rate 2e-5, batch 16, fp16) on a Colab T4 GPU. The epoch with the best val macro-F1 is kept. Config: [`configs/classify.yaml`](configs/classify.yaml). For long reports, `head` keeps the first 510 tokens; `head_tail` keeps the first 128 and the last 382. The comparison below is made by [`src/compare.py`](src/compare.py) from the saved test predictions (config: [`configs/compare.yaml`](configs/compare.yaml)).
 
@@ -181,7 +198,7 @@ GPU training is not bit-for-bit deterministic (fp16, GPU kernels), so small diff
 - **No single comparison is statistically significant.** Only reports where exactly one model is right count in a McNemar test. On the main models that is 6 against 4 reports (p = 0.75); per seed, p is 0.11–0.23. The seed std only measures training randomness, not the choice of the 193 test reports. A gain of about 6 reports is consistent across seeds, but too small to be certain with this test set.
 - `head_tail` (0.954 ± 0.008) is not clearly better than the baseline.
 
-**By report type.** As planned, the comparison is also made on the 107 non-operative test reports, where all 10 baseline errors are. Macro-F1 on a subset is averaged over the classes present in it (there is no operative Neurology report).
+**By report type.** The comparison is also made on the 107 non-operative test reports, where all 10 baseline errors are. Macro-F1 on a subset is averaged over the classes present in it (there is no operative Neurology report).
 
 | Test reports | Baseline (5 seeds) | `head` (5 seeds) | `head_tail` (5 seeds) |
 |---|---:|---:|---:|
@@ -222,9 +239,9 @@ Almost all of BERT's gain is on non-operative reports, where the baseline was we
 
 **Kept for the app:** BERT `head` (`models/bert_specialty/head`).
 
-### Evaluation (Phase 5)
+### Evaluation of the specialty models
 
-[`src/evaluate.py`](src/evaluate.py) reads the saved test predictions of the Phase 4 comparison (no training) and compares the baseline with BERT `head`. Config: [`configs/evaluate.yaml`](configs/evaluate.yaml). Figures and numbers: [`outputs/runs/2026-12-20_15-54-32_evaluate_specialty/`](outputs/runs/2026-12-20_15-54-32_evaluate_specialty/).
+[`src/evaluate.py`](src/evaluate.py) reads the saved test predictions of the BERT vs baseline comparison (no training) and compares the baseline with BERT `head`. Config: [`configs/evaluate.yaml`](configs/evaluate.yaml). Figures and numbers: [`outputs/runs/2026-12-20_15-54-32_evaluate_specialty/`](outputs/runs/2026-12-20_15-54-32_evaluate_specialty/).
 
 **Confusion matrices.** Below, the 5 seed models of each kind are added together (5 × 193 = 965 predictions), so a cell of 5 is usually one report that every seed gets wrong. The main models' matrices are in `confusion_main.png`.
 
@@ -233,7 +250,7 @@ Almost all of BERT's gain is on non-operative reports, where the baseline was we
 - **Baseline:** the errors are spread out, but most go to **Cardio** (Gastro → Cardio 14, Urology → Cardio 10). Urology is its weakest class (recall 78/100).
 - **BERT `head`:** almost all errors are in one cell. **Urology → Gastroenterology: 15 of its 32 wrong predictions.** It removes the Cardio pull (Gastro → Cardio drops from 14 to 3, Urology → Cardio from 10 to 0), and Urology recall rises to 85/100.
 - **The Gastroenterology bias is real but narrow.** Reports predicted Gastroenterology: Urology 15/100 (baseline 12), Ob/Gyn 2/105 (baseline 1), Orthopedic 2/165 (baseline 0). It is mostly a Urology ↔ Gastro problem (flank / abdominal pain), not a general one.
-- **Both models make one error identically:** Cardio → Neurology 5 times = test row 68 in every seed (the unresponsive patient with a severe headache, see Phase 4). The label is the questionable part here, not the models.
+- **Both models make one error identically:** Cardio → Neurology 5 times = test row 68 in every seed (the unresponsive patient with a severe headache, see above). The label is the questionable part here, not the models.
 
 **Operative vs non-operative.** Report type is found with a simple regex (`is_operative` in `src/data.py`), so a few reports may be misclassed. 5 seeds together:
 
@@ -266,7 +283,7 @@ Almost all of BERT's gain is on non-operative reports, where the baseline was we
 3. **A probable labeling problem (both):** row 68, labeled Cardio / Pulmonary, describes a neurological emergency. No model can be "right" there without learning the label noise.
 4. **Reports whose start is off-topic (BERT only):** e.g. an Orthopedic report that opens with a long family and social history (row 132, wrong in all 5 `head` seeds). The baseline reads the whole report and is not affected.
 
-**What this means:** BERT `head` is the better model on average and is kept for the app, but on this test set its gain is about 6 reports and cannot be shown to be significant. The app should show the predicted probabilities, not only a label, and its weakest point is Urology reports that start with abdominal or flank pain.
+**What this means:** BERT `head` is the better model on average and is kept for the app, but on this test set its gain is about 6 reports and cannot be shown to be significant. The app therefore shows the predicted probabilities, not only a label. Its weakest point is Urology reports that start with abdominal or flank pain.
 
 ### Entity extraction (MACCROBAT)
 
@@ -296,7 +313,7 @@ Per-label scores are exact match, averaged over seeds. ± is the sample std over
   - The gap is larger than the vectors model's seed std, but it is only about 1.3× the no-vectors seed std (0.017).
   - The seed std only measures training randomness, not how much scores would change on a different set of test documents. With only 30 test documents, that second source of noise is probably larger.
   - The dictionary is still better on SYMPTOM.
-- **The trained models are not much better than a word list.** With 3,203 training sentences and general-English vectors, the statistical model learns little beyond the training vocabulary. A biomedical transformer (optional in Phase 4) is the natural next step.
+- **The trained models are not much better than a word list.** With 3,203 training sentences and general-English vectors, the statistical model learns little beyond the training vocabulary. A biomedical transformer is the natural next step (see *Future work*).
 
 **SYMPTOM vs TREATMENT**
 - **SYMPTOM** is the dictionary's best label (F1 0.65, higher than the trained models' 0.62). Symptoms are a fairly closed vocabulary that repeats from report to report (pain, fever, dyspnea, nausea), so a list of seen phrases covers much of the test set.
@@ -322,7 +339,7 @@ Takeaways for the app:
 - **Medication and procedure lists** in transcriptions are the weakest point.
 - **Disease vs symptom confusion** remains. The dictionary also learned "hypertension" as a SYMPTOM, which means MACCROBAT annotators sometimes labeled it `Sign_symptom`.
 
-## The app
+## How the app works
 
 ```bash
 streamlit run app/streamlit_app.py      # then open http://localhost:8501
@@ -342,17 +359,30 @@ Paste a report (or pick an example from the MTSamples test split) and click **An
 - *and*, *or* or a comma followed by a verb (*was, were, is, are, has, had, have, did, does, remains, remained, became, becomes*) starts a new clause. So in "tolerated the procedure without difficulty and was in stable condition" only *difficulty* is negated, and in "noted no leak of fluid, did have some spotting" *spotting* is not negated. "denies nausea and vomiting" still negates both.
 - Limits: no double negation, and cues after the entity ("fever: none") are ignored. *and* without a verb after it does not end the scope ("no fever and severe headache" negates both). Other verbs are not in the list ("no fever and developed a rash" and "no fever, developed a rash" negate *rash*). Since the count restarts at commas, a cue reaches as far as a comma-separated list goes, until a clause break or a comma followed by a listed verb. There is no gold negation data, so the rule is checked by unit tests and by reading example reports, not scored.
 
-## Plan for the next phases
+## Limitations
 
-- **Phase 4 — BERT:** done (results above). Not done: **chunking** (split a report into 512-token windows and average the probabilities) and the *optional* Bio_ClinicalBERT token classifier for NER. Since `head` already beats `head_tail` and the beginning of a report holds most of the specialty information, chunking is unlikely to change much.
-- **Phase 5 — Evaluation:** done for specialty classification (results above): confusion matrices, operative vs non-operative, bootstrap, Gastroenterology bias. Not done: a bootstrap over the 30 MACCROBAT test documents for NER, and a confusion matrix of `head_tail` (it is not kept for the app).
-- **Phase 6 — Streamlit app:** done (see *The app* above).
-- **Phase 7 — README / tests.**
+- **Not for clinical use.** The models are wrong often enough (about half the true entities are missed) that every output must be checked by a person.
+- **Small test sets.** 193 MTSamples test reports and 30 MACCROBAT test documents. One report is worth about 0.5 F1 points, and the bootstrap intervals (about ±0.03) are 10× the seed std. BERT's gain over the baseline is consistent but not significant.
+- **Sample data, not real records.** MTSamples are sample transcriptions written for training transcriptionists, and some labels look wrong (test row 68). Scores on real hospital notes would likely be lower.
+- **Domain shift for NER.** The NER model is trained on published case reports and applied to dictated notes. It misses medication and procedure lists, and sometimes tags diseases (*hypertension*) or exam findings (*alert*, *soft*) as symptoms.
+- **Truncation.** BERT reads only the first 510 tokens; 62.6% of reports are longer.
+- **Rule-based negation.** No double negation, no cues after the entity, only a fixed list of verbs ends a negation scope, and it is not scored against gold data.
+- **No NER bootstrap.** The NER uncertainty is given only by the seed std, not by resampling the 30 test documents.
+- **English only.**
+
+## Future work
+
+- **A learned negation model** (e.g. trained on a corpus with negation annotations, such as the i2b2 2010 assertion data, if access allows) instead of the rule, and scored against gold labels.
+- **BERT for NER:** a Bio_ClinicalBERT token classifier on MACCROBAT, to compare with spaCy and the dictionary.
+- **Chunking for long reports:** split a report into 512-token windows and average the probabilities. Since `head` already beats `head_tail` and the beginning of a report holds most of the specialty information, the gain may be small.
+- A bootstrap over the 30 MACCROBAT test documents for NER.
+- A larger or more realistic test set for the specialty task, and a review of doubtful labels.
 
 ## Project structure
 
 ```
 configs/     hyperparameters and data settings (yaml)
+docs/        app screenshots for this README
 data/        raw/ and processed/ data (not committed)
 notebooks/   01_eda.ipynb, colab_train_bert.ipynb
 src/         utils.py, data.py, baseline.py, evaluate.py, ner.py, classify.py, compare.py, colab.py,
@@ -364,4 +394,4 @@ outputs/runs/ one folder per experiment: config + metrics
 
 ## License
 
-Code: [MIT](LICENSE) © 2026 Mohcine Errachid. The datasets are not part of this repository and keep their own terms (MACCROBAT: CC BY 4.0; MTSamples: see the Data section).
+Code: [MIT](LICENSE) © 2026 Mohcine Errachid. The datasets are not part of this repository and keep their own terms (MACCROBAT: CC BY 4.0, J. Harry Caufield; MTSamples: CC0 on Kaggle, collected by Tara Boyle, original reports from mtsamples.com under that site's terms).

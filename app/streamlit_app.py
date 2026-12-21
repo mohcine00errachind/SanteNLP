@@ -80,7 +80,7 @@ trained on published case reports, not dictated notes.
 
 **Negation** is a simple rule: a cue such as *no*, *denies*,
 *negative for* or *without* up to 6 words before the entity, in the same
-clause (*and was*, *, did*... start a new clause). It misses some cases
+clause (words like "and was" or ", did" start a new clause). It misses some cases
 and over-flags others: *no fever and severe headache* negates both, and so
 does *no fever and developed a rash* (only a few verbs are known).
 
